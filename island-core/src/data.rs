@@ -288,11 +288,14 @@ pub fn sea_house_effect(level: u8) -> IslandResult<SeaHouseEffect> {
     Ok(e)
 }
 
-/// 海之家 type104 岛训全属性加成（万分比）。
+/// 海之家 type104 岛训全属性加成（万分比）——多设施同时闪彩的唯一口径。
 ///
 /// master `single_mode_11_facility_effect`：海之家（facility 106）Lv1..3 均有
 /// `type=104, condition=0, target=友情设施数`，值为 25/65/70/75/80%
-/// （2/3/4/5/6 个友情设施）。该加成与海之家 type2 全属性、闪彩加成相加。
+/// （2/3/4/5/6 个友情设施）。未建海之家（Lv0）时该加成为 0。
+///
+/// 注意：这是单一机制，不得再与旧的「多设施闪彩」表重复叠加；旧实现
+/// `multi_flash_bonus_bps` 是同一数值表的重复建模，已删除。
 pub fn sea_house_type104_bps(level: u8, friend_facilities: u8) -> u32 {
     if level == 0 {
         return 0;
@@ -304,18 +307,6 @@ pub fn sea_house_type104_bps(level: u8, friend_facilities: u8) -> u32 {
         5 => 7_500,
         6 => 8_000,
         _ => 0,
-    }
-}
-
-/// 海之家多设施同时闪彩加成（万分比）。`count` 为闪彩设施数。
-pub fn multi_flash_bonus_bps(count: usize) -> u32 {
-    match count {
-        0 | 1 => 0,
-        2 => 2500,
-        3 => 6500,
-        4 => 7000,
-        5 => 7500,
-        _ => 8000,
     }
 }
 
@@ -1102,10 +1093,12 @@ mod tests {
     }
 
     #[test]
-    fn multi_flash_spec() {
-        assert_eq!(multi_flash_bonus_bps(2), 2500);
-        assert_eq!(multi_flash_bonus_bps(3), 6500);
-        assert_eq!(multi_flash_bonus_bps(6), 8000);
+    fn sea_house_bonus_is_not_double_counted() {
+        // type104 已在 sea_house_type104_bps 中覆盖 2..6 个友情设施的档位；
+        // 旧的 multi_flash_bonus_bps 已删除，避免同一加成叠加两次。
+        assert_eq!(sea_house_type104_bps(1, 2), 2_500);
+        assert_eq!(sea_house_type104_bps(1, 3), 6_500);
+        assert_eq!(sea_house_type104_bps(1, 6), 8_000);
     }
 
     #[test]

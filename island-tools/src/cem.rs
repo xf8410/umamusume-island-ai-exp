@@ -19,7 +19,7 @@ struct Dim {
     set: fn(&mut ScoreWeights, f64),
 }
 
-const DIMS: [Dim; 10] = [
+const DIMS: [Dim; 15] = [
     Dim {
         lo: 1.0,
         hi: 4.0,
@@ -79,6 +79,36 @@ const DIMS: [Dim; 10] = [
         hi: 600.0,
         get: |w| w.island_bonus,
         set: |w, v| w.island_bonus = v,
+    },
+    Dim {
+        lo: 0.0,
+        hi: 600.0,
+        get: |w| w.ticket_waste_value,
+        set: |w, v| w.ticket_waste_value = v,
+    },
+    Dim {
+        lo: 0.0,
+        hi: 600.0,
+        get: |w| w.threshold_ticket_value,
+        set: |w, v| w.threshold_ticket_value = v,
+    },
+    Dim {
+        lo: 0.0,
+        hi: 1200.0,
+        get: |w| w.eval_cliff_value,
+        set: |w, v| w.eval_cliff_value = v,
+    },
+    Dim {
+        lo: 0.0,
+        hi: 40.0,
+        get: |w| w.hint_level_value,
+        set: |w, v| w.hint_level_value = v,
+    },
+    Dim {
+        lo: 0.0,
+        hi: 500.0,
+        get: |w| w.tucker_combo_value,
+        set: |w, v| w.tucker_combo_value = v,
     },
 ];
 

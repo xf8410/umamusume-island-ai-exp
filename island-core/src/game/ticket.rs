@@ -24,9 +24,11 @@ pub fn pt_to_next_threshold(game: &IslandGame) -> IslandResult<Option<i32>> {
     Ok(next.map(|n| (n - i64::from(dev)).max(0) as i32))
 }
 
-/// 是否处于「清零倒计时」：第 65–72 回合，持有券应尽快用掉。
+/// 是否处于「清零倒计时」：第 65–72 回合（0 基索引 64..=71），持有券应尽快用掉。
+///
+/// 第 73 回合（索引 72）进入 URA 时券清零，因此最后可用回合是索引 71。
 pub fn in_clear_countdown(game: &IslandGame) -> bool {
-    (65..=72).contains(&game.turn) && game.tickets > 0
+    (64..=71).contains(&game.turn) && game.tickets > 0
 }
 
 /// 是否应立刻用券（供决策层在 `IslandTrain` 动作上做门控）。

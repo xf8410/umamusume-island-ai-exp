@@ -29,6 +29,13 @@ pub struct SimStats {
     pub camp_trains: u32,
 }
 
+/// 训练 / 合宿失败判定的回合随机流盐值。
+///
+/// 失败判定按 `(seed, turn, salt)` 无状态派生：同一场景种子在任意回合开始时
+/// 重放都得到相同的失败结果，保证跨回合 CRN 场景路径嵌套一致。
+const TRAIN_FAIL_RNG_SALT: u64 = 0x5452_4149_4E46_4149;
+const CAMP_FAIL_RNG_SALT: u64 = 0x4341_4D50_4641_494C;
+
 fn add_devpt(game: &mut IslandGame, pt: i32) {
     // 审计 D5/偏差3：机制说明 cat=63「所有建设计划结束后不再获得发展 Pt」。
     // 第 5 期评价会在 turn=59 结算；turn>59 后不得继续累加发展 Pt。
@@ -75,7 +82,9 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             let k = data::failure_rate_k(stat, level).unwrap_or(0);
             let fail_pct =
                 data::failure_rate_percent_with_reductions(k, game.vital, mods.reductions());
-            let failed = game.rng.chance_bps((fail_pct.max(0) as u32) * 100);
+            let failed =
+                island_core::rng::turn_rng(game.config.seed, game.turn, TRAIN_FAIL_RNG_SALT)
+                    .chance_bps((fail_pct.max(0) as u32) * 100);
             if failed {
                 // 失败：属性收益减半、不计升级次数与羁绊。
                 for v in gain.values.iter_mut() {
@@ -173,7 +182,9 @@ pub fn apply_action(game: &mut IslandGame, action: Action) -> IslandResult<()> {
             let k5 = data::failure_rate_k(stat, 5).unwrap_or(0);
             let fail_pct =
                 data::failure_rate_percent_with_reductions(k5, game.vital, camp_mods.reductions());
-            let failed = game.rng.chance_bps((fail_pct.max(0) as u32) * 100);
+            let failed =
+                island_core::rng::turn_rng(game.config.seed, game.turn, CAMP_FAIL_RNG_SALT)
+                    .chance_bps((fail_pct.max(0) as u32) * 100);
             if failed {
                 for v in gain.values.iter_mut() {
                     *v /= 2;
@@ -610,5 +621,37 @@ mod tests {
             let (r, _) = run_game(cfg, &island_core::search::GreedyPolicy).unwrap();
             assert_eq!(parallel[i], r);
         }
+    }
+
+    #[test]
+    fn train_outcome_depends_only_on_seed_and_turn_not_rng_history() {
+        // 同一公开局面 / 主种子 / 回合，仅主随机流历史不同（模拟在不同回合起点重放）：
+        // 训练失败与 Hint 抽签按 (seed, turn, salt) 无状态派生，结果必须逐位一致。
+        let mk = |rng_seed: u64| {
+            let mut g = IslandGame::new(IslandConfig {
+                seed: 12345,
+                search_n: 0,
+                ..Default::default()
+            })
+            .unwrap();
+            g.turn = 30;
+            g.stage = Stage::Train;
+            g.phase = island_core::game::phase_for_turn(30);
+            g.tickets = 0;
+            g.vital = 40;
+            g.ensure_panel();
+            g.rng = island_core::rng::Rng::new(rng_seed);
+            g
+        };
+        let mut a = mk(1);
+        let mut b = mk(9_999_999);
+        apply_action(&mut a, Action::Train(0)).unwrap();
+        apply_action(&mut b, Action::Train(0)).unwrap();
+        assert_eq!(a.stats.values, b.stats.values);
+        assert_eq!(a.stats.skill_pt, b.stats.skill_pt);
+        assert_eq!(a.vital, b.vital);
+        assert_eq!(a.dev_pt[0], b.dev_pt[0]);
+        assert_eq!(a.hint_levels, b.hint_levels);
+        assert_eq!(a.card_hint_totals, b.card_hint_totals);
     }
 }

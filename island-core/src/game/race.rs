@@ -19,6 +19,9 @@ const OPTIONAL_FAN_BONUS_WINDOWS: [(u64, u64); 4] = [
     (24, 69),   // grade 300
     (20, 50),   // grade 400 及其他
 ];
+/// 比赛结算随机流盐值（与回合键一起派生，保证跨回合场景嵌套一致）。
+const RACE_FAN_RNG_SALT: u64 = 0x5241_4345_4641_4E00;
+const RACE_STAT_RNG_SALT: u64 = 0x5241_4345_5354_4154;
 
 fn race_reward_percent(cards: &[crate::types::SupportCard; 6]) -> i32 {
     100 + cards
@@ -59,7 +62,12 @@ fn draw_fan_multiplier(rng: &mut crate::rng::Rng) -> i32 {
 }
 
 fn add_fans(game: &mut IslandGame, first_place_fans: u32, target: bool, grade: u16) {
-    let percent = draw_fan_multiplier(&mut game.rng);
+    let mut rng = crate::rng::turn_rng(
+        game.config.seed,
+        game.turn,
+        RACE_FAN_RNG_SALT ^ u64::from(target),
+    );
+    let percent = draw_fan_multiplier(&mut rng);
     let fan_pct = fan_reward_percent(&game.cards);
     let base = i64::from(first_place_fans) * i64::from(fan_pct) * i64::from(percent);
     game.fans = game
@@ -72,7 +80,7 @@ fn add_fans(game: &mut IslandGame, first_place_fans: u32, target: bool, grade: u
             300 => OPTIONAL_FAN_BONUS_WINDOWS[2],
             _ => OPTIONAL_FAN_BONUS_WINDOWS[3],
         };
-        if windows > 0 && game.rng.below(windows) < bonus_windows {
+        if windows > 0 && rng.below(windows) < bonus_windows {
             game.fans = game.fans.saturating_add(500);
         }
     }
@@ -119,7 +127,8 @@ pub fn settle_optional_race(game: &mut IslandGame) -> IslandResult<()> {
         200 | 300 => (8, 35),
         _ => (5, 30),
     };
-    let stat = game.rng.below(5) as usize;
+    let stat =
+        crate::rng::turn_rng(game.config.seed, game.turn, RACE_STAT_RNG_SALT).below(5) as usize;
     add_stat_raw(game, stat, attribute_base * pct / 100);
     game.stats.skill_pt = game.stats.skill_pt.saturating_add(skill_base * pct / 100);
     game.vital = (game.vital - 15).max(0);

@@ -30,22 +30,43 @@ pub fn quantile(xs: &[f64], q: f64) -> IslandResult<f64> {
     Ok(sorted[lo] * (1.0 - frac) + sorted[hi] * frac)
 }
 
-/// 上侧 CVaR（UCVaR_α）：最大的 `α` 比例样本的均值。
+/// 上侧 CVaR（UCVaR_α）：右尾 `α` 质量的条件期望（对齐 umaai-matsuri D-ARC 口径）。
 ///
-/// D-ARC 用其释放右尾（`α` 越小越聚焦极右尾，如 0.15 / 0.10）。
-/// `α ∈ (0,1]`；空切片返回 0。对 `α` 做边界裁剪与样本数保护。
+/// 将样本降序排列，按单样本质量 `1/n` 累加至带宽 `α`；落在边界上的样本按剩余
+/// 质量 `α − m/n` 线性加权（不再向上取整导致小样本尾部被整块放大）。
+/// `α ∈ (0,1]`；空切片返回 0；`α ≥ 1` 严格退化为算术均值。
 pub fn ucvar_alpha(xs: &[f64], alpha: f64) -> IslandResult<f64> {
     if xs.is_empty() {
         return Ok(0.0);
     }
-    let a = alpha.clamp(1.0 / xs.len() as f64, 1.0);
+    let n = xs.len() as f64;
+    let a = if alpha.is_finite() {
+        alpha.clamp(1.0 / n, 1.0)
+    } else {
+        1.0
+    };
+    if a >= 1.0 {
+        return Ok(mean(xs));
+    }
     let mut sorted = xs.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(core::cmp::Ordering::Equal));
-    let k = ((sorted.len() as f64 * a).ceil() as usize)
-        .max(1)
-        .min(sorted.len());
-    let tail = &sorted[sorted.len() - k..];
-    Ok(mean(tail))
+    sorted.sort_by(|x, y| y.partial_cmp(x).unwrap_or(core::cmp::Ordering::Equal));
+    let mass = 1.0 / n;
+    let mut remaining = a;
+    let mut acc = 0.0;
+    let mut used = 0.0;
+    for x in sorted {
+        if remaining <= 0.0 {
+            break;
+        }
+        let w = mass.min(remaining);
+        acc += x * w;
+        used += w;
+        remaining -= w;
+    }
+    if used <= 0.0 {
+        return Ok(0.0);
+    }
+    Ok(acc / used)
 }
 
 /// 样本标准差（无偏，n−1）；n<2 返回 0。
@@ -124,6 +145,16 @@ mod tests {
     fn ucvar_small_alpha_keeps_one_sample() {
         let xs = [1.0, 2.0, 100.0];
         assert!(approx(ucvar_alpha(&xs, 0.01).unwrap(), 100.0));
+    }
+
+    #[test]
+    fn ucvar_weights_fractional_boundary_sample() {
+        // n=10, α=0.15 → 质量 0.15：10 占 0.1，9 占 0.05（线性 0.5 权重）。
+        // UCVaR = (10×1 + 9×0.5) / 1.5 = 9.6667，而不是向上取整的 (10+9)/2 = 9.5。
+        let xs: Vec<f64> = (1..=10).map(f64::from).collect();
+        let u = ucvar_alpha(&xs, 0.15).unwrap();
+        assert!((u - (10.0 + 9.0 * 0.5) / 1.5).abs() < 1e-9);
+        assert!(u > 9.5);
     }
 
     #[test]

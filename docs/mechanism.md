@@ -87,6 +87,8 @@
 | Lv3 | 3 | 同上 | +15% | +20 | +200% | 同上；非目标赛获发展 Pt +200%（与目标赛同档） |
 
 海之家多设施同时闪彩加成（**仅岛训生效**）：2 个 +25% / 3 个 +65% / 4 个 +70% / 5 个 +75%（理论 6 处 +80%）。
+该项即 master `single_mode_11_facility_effect` 海之家 `type104`，只能计一次（未建海之家为 0）；
+代码口径为 `data::sea_house_type104_bps`，不得再与旧 `multi_flash_bonus_bps` 叠加。
 
 → **建模映射**：
 - `facility_plan: Vec<FacilityUpgrade>` 为有序升级清单；`budget_cells(tucker_level) -> usize` 查表。

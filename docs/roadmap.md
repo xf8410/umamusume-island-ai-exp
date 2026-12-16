@@ -140,7 +140,7 @@
 | 项 | 落点 | 说明 |
 | :--- | :--- | :--- |
 | rollout 原语 | `island-sim::{rollout_from_state, rollout_after_action, rollout_after_action_with_seed}` | 从中间局面克隆后跑完剩余回合；默认共享 RNG 起点，`with_seed` 版本允许覆盖随机源种子做跨种子蒙特卡洛评估（同 slot 候选共享派生种子，保持 CRN 配对）。 |
-| 1-ply Race + D-ARC | `island-ai::race::RacePolicy` | 候选按贪心优先级截断（默认 5），每候选 8 次跨种子 rollout（8 个独立派生槽位，方差>0），`J_λ = (1−λ)·mean + λ·UCVaR_α`（λ=0.3, α=0.25）取最大。 |
+| 1-ply Race + D-ARC | `island-ai::race::RacePolicy` + `darc.rs` | **2026-12-17 重做**：候选全集不截断；首轮 64 逐轮配对 z 检验淘汰（`--race-max` 可到 8192）；零漂移 `LuckTracker` + `IslandRiskGate`（早盘/评价会紧迫/券临期/低体力强制 λ=0）；首轮冻结动态 λ(z_luck)；`J_λ = (1−λ)·mean + λ·UCVaR_α`（α=0.15，无中位数护栏）；场景槽种子与回合无关 + 模拟随机流按 `(seed,turn,salt)` 无状态派生保证时间一致 CRN。 |
 | 配对比较 | `island-tools compare --a race --b greedy` | 输出 P50/P95/P99、胜局数、配对差均值 ± 标准误。 |
 
 **Gate 结果**（100 局，`--games 100`）：
@@ -175,7 +175,7 @@ CRN 配对（100 局，seed 777）：rollout 100/100 胜，均值差 +4,668.9 ±
 耗时约 15 ms/局（5 线程，1000 局约 15.5 s）；同时 `RacePolicy` 的 rollout 基策略由
 `GreedyPolicy` 换成 `ScorePolicy`，300 局均值由 37,698.9 提升至 39,366.3。
 
-**本版未做的部分（留待 Phase 2.5 / Phase 3）**：IF-Paired Ω-Race 影响函数配对、PKPO / Off-Policy Ω 策略重训、ERM/超阈值效用 + Dinkelbach、TIS 预算调度 + MaxUCB。当前 `J_λ` 已含 UCVaR 右尾项，但仍是固定权重，未做 λ(s) 自适应。
+**本版未做的部分（留待 Phase 2.5 / Phase 3）**：IF-Paired Ω-Race 影响函数配对、PKPO / Off-Policy Ω 策略重训、ERM/超阈值效用 + Dinkelbach、TIS 预算调度 + MaxUCB。当前 `J_λ` 已接入动态 λ(z_luck) 与安全门控；静态 CVaR 的一般时间一致性问题用嵌套场景流 + D-ARC 门控近似缓解。
 
 ---
 

@@ -63,6 +63,53 @@ pub fn build_stationing_plan(
     pj_members: usize,
     rng: &mut Rng,
 ) -> IslandResult<StationingPlan> {
+    build_stationing_plan_with_selection(cards, facilities, panel, pj_members, None, Some(rng))
+}
+
+/// 计算海之家落位拆分：返回 `(是否建成海之家, 到场剩余掩码, 其中普通卡掩码, 剩余容量)`。
+fn house_rest_split(
+    cards: &[SupportCard; 6],
+    facilities: &[Facility; NUM_FACILITIES],
+    panel: &TrainingPanel,
+) -> (bool, u8, u8, usize) {
+    let mut used_mask = 0u8;
+    for (st, facility) in facilities.iter().take(5).enumerate() {
+        if facility.level == 0 {
+            continue;
+        }
+        let mask = panel.cards[st];
+        for ci in 0..cards.len() {
+            if (mask >> ci) & 1 != 0 {
+                used_mask |= 1u8 << ci;
+            }
+        }
+    }
+    if facilities[FacilityKind::SeaHouse.index()].level == 0 {
+        return (false, 0, 0, 0);
+    }
+    let rest = panel.appeared & !used_mask;
+    let friend_mask: u8 = cards
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| data::card_stat_index_for(c).is_none())
+        .fold(0u8, |acc, (ci, _)| acc | (1u8 << ci));
+    let friend_part = rest & friend_mask;
+    let ordinary_rest = rest & !friend_mask;
+    let capacity = usize::from(HOUSE_CAPACITY).saturating_sub(friend_part.count_ones() as usize);
+    (true, rest, ordinary_rest, capacity)
+}
+
+/// 站位构造内核：`selected_ordinary` 为 `Some` 时使用指定的海之家普通卡掩码
+/// （供期望收益穷举与确定性结算使用）；为 `None` 且确实发生容量超额时，
+/// 才从 `rng` 抽取（真实对局的随机结算）。
+fn build_stationing_plan_with_selection(
+    cards: &[SupportCard; 6],
+    facilities: &[Facility; NUM_FACILITIES],
+    panel: &TrainingPanel,
+    pj_members: usize,
+    selected_ordinary: Option<u8>,
+    rng: Option<&mut Rng>,
+) -> IslandResult<StationingPlan> {
     let mut assignment = [EXCLUDED; 6];
     let mut ctx = IslandTrainContext::default();
     let mut used_mask = 0u8;
@@ -104,7 +151,10 @@ pub fn build_stationing_plan(
         let ordinary_count = ordinary_rest.count_ones() as usize;
         if ordinary_count <= capacity {
             house_mask |= ordinary_rest;
-        } else {
+        } else if let Some(selected) = selected_ordinary {
+            // 调用方指定的等概率普通卡子集（穷举期望或受控测试）。
+            house_mask |= selected & ordinary_rest;
+        } else if let Some(r) = rng {
             // 容量不足时按与 `Vec::swap_remove` 相同的顺序随机抽取（栈数组，零分配）。
             let mut candidates = [0usize; 6];
             let mut len = 0usize;
@@ -115,12 +165,14 @@ pub fn build_stationing_plan(
                 }
             }
             for _ in 0..capacity {
-                let pick = rng.below(len as u64) as usize;
+                let pick = r.below(len as u64) as usize;
                 let chosen = candidates[pick];
                 len -= 1;
                 candidates[pick] = candidates[len];
                 house_mask |= 1u8 << chosen;
             }
+        } else {
+            return Err(crate::IslandError::Overflow);
         }
         let house_cards_count = house_mask.count_ones() as u8;
         for (ci, _) in cards.iter().enumerate() {
@@ -174,6 +226,95 @@ pub fn build_stationing_plan(
     })
 }
 
+/// 岛训站位穷举的一种可能结果及其概率（仅用于策略估值，不用于真实结算）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct IslandTrainOutcome {
+    /// 该站位下的岛训收益。
+    pub gain: Stats,
+    /// 完整站位方案（含参与人数、友情设施数等）。
+    pub plan: StationingPlan,
+    /// 该站位在公开信息下的发生概率；穷举子集等概率，概率和为 1。
+    pub probability: f64,
+}
+
+/// 按公开信息（面板 + 设施 + 羁绊）穷举海之家超额抽卡的所有等概率结果。
+///
+/// **不读取任何随机种子/RNG 状态**：当海之家普通卡数量不超过容量时只有一种结果；
+/// 超过容量时按顺序无放回均匀抽样等价于「所有大小为 `capacity` 的子集等概率」，
+/// 因此直接枚举全部 `C(n, k)` 个子集并赋予 `1/C(n, k)` 概率。策略估值用它计算
+/// 真实期望，避免读取 `config.seed` 预知实际抽卡结果（偷看答案）。
+pub fn island_train_outcomes_from_panel(
+    cards: &[SupportCard; 6],
+    facilities: &[Facility; NUM_FACILITIES],
+    panel: &TrainingPanel,
+    house_effect_bps: u32,
+    growth: &[i32; 5],
+    motivation: i32,
+    pj_members: usize,
+) -> IslandResult<Vec<IslandTrainOutcome>> {
+    let (house_built, _rest, ordinary_rest, capacity) = house_rest_split(cards, facilities, panel);
+    let ordinary_count = ordinary_rest.count_ones() as usize;
+    let overflow = house_built && ordinary_count > capacity;
+
+    let mut selections = Vec::new();
+    if !overflow {
+        selections.push(None);
+    } else {
+        let limit = 1u16 << cards.len();
+        for mask in 0u16..limit {
+            let m = mask as u8;
+            if (m & !ordinary_rest) == 0 && m.count_ones() as usize == capacity {
+                selections.push(Some(m));
+            }
+        }
+        if selections.is_empty() {
+            return Err(crate::IslandError::Overflow);
+        }
+    }
+    let weight = 1.0 / selections.len() as f64;
+    let mut out = Vec::with_capacity(selections.len());
+    for sel in selections {
+        let plan =
+            build_stationing_plan_with_selection(cards, facilities, panel, pj_members, sel, None)?;
+        let gain = island_train_gain_for_plan(
+            cards,
+            facilities,
+            house_effect_bps,
+            growth,
+            motivation,
+            &plan,
+        )?;
+        out.push(IslandTrainOutcome {
+            gain,
+            plan,
+            probability: weight,
+        });
+    }
+    Ok(out)
+}
+
+/// 由已构造的站位方案计算岛训收益（含真实卡面词条、成长率与干劲）。
+pub fn island_train_gain_for_plan(
+    cards: &[SupportCard; 6],
+    facilities: &[Facility; NUM_FACILITIES],
+    house_effect_bps: u32,
+    growth: &[i32; 5],
+    motivation: i32,
+    plan: &StationingPlan,
+) -> IslandResult<Stats> {
+    let house_level = facilities[FacilityKind::SeaHouse.index()].level;
+    let mods = island_card_mods(cards, plan)?;
+    island_train_gain_with_mods(
+        facilities,
+        house_level,
+        house_effect_bps,
+        &plan.ctx,
+        &mods,
+        growth,
+        motivation,
+    )
+}
+
 /// 由本回合训练面板计算岛训收益（含真实卡面词条、成长率与干劲）。
 #[allow(clippy::too_many_arguments)]
 pub fn island_train_gain_from_panel(
@@ -187,16 +328,13 @@ pub fn island_train_gain_from_panel(
     rng: &mut Rng,
 ) -> IslandResult<(Stats, StationingPlan)> {
     let plan = build_stationing_plan(cards, facilities, panel, pj_members, rng)?;
-    let house_level = facilities[FacilityKind::SeaHouse.index()].level;
-    let mods = island_card_mods(cards, &plan)?;
-    let gain = island_train_gain_with_mods(
+    let gain = island_train_gain_for_plan(
+        cards,
         facilities,
-        house_level,
         house_effect_bps,
-        &plan.ctx,
-        &mods,
         growth,
         motivation,
+        &plan,
     )?;
     Ok((gain, plan))
 }
@@ -402,5 +540,58 @@ mod tests {
         )
         .unwrap();
         assert!(gain.sum() > plain.sum());
+    }
+
+    #[test]
+    fn expected_outcomes_enumerate_overflow_subsets_without_seed() {
+        // 无屋外设施 + Lv1 海之家：6 人全到场，塔克占 1 席，5 张普通卡争 4 席 →
+        // C(5,4)=5 种等概率结果，每张普通卡各有 4/5 概率进海之家。
+        let mut facilities = [Facility::new(); 6];
+        facilities[FacilityKind::SeaHouse.index()] = Facility {
+            level: 1,
+            route: None,
+        };
+        let panel = TrainingPanel {
+            cards: [0; 5],
+            pj: [0; 5],
+            appeared: 0b0011_1111,
+            hint_mask: 0,
+        };
+        let outcomes =
+            island_train_outcomes_from_panel(&cards(), &facilities, &panel, 500, &[0; 5], 4, 6)
+                .unwrap();
+        assert_eq!(outcomes.len(), 5);
+        let total_prob: f64 = outcomes.iter().map(|o| o.probability).sum();
+        assert!((total_prob - 1.0).abs() < 1e-12);
+        for ci in 0..5 {
+            let p = outcomes
+                .iter()
+                .filter(|o| o.plan.assignment[ci] == 5)
+                .map(|o| o.probability)
+                .sum::<f64>();
+            assert!((p - 0.8).abs() < 1e-12, "普通卡 {ci} 入海之家概率应为 4/5");
+        }
+        for o in &outcomes {
+            assert_eq!(o.plan.assignment[5], 5, "塔克必进海之家");
+            assert_eq!(o.plan.ctx.house_cards, 5);
+        }
+    }
+
+    #[test]
+    fn expected_outcomes_single_when_no_overflow() {
+        let facilities = built(FacilityKind::Speed.index());
+        let panel = TrainingPanel {
+            cards: [0b0000_0001, 0b0000_0010, 0, 0, 0],
+            pj: [2, 1, 0, 0, 0],
+            appeared: 0b0000_0011,
+            hint_mask: 0,
+        };
+        let outcomes =
+            island_train_outcomes_from_panel(&cards(), &facilities, &panel, 0, &[0; 5], 4, 6)
+                .unwrap();
+        assert_eq!(outcomes.len(), 1);
+        assert!((outcomes[0].probability - 1.0).abs() < 1e-12);
+        assert_eq!(outcomes[0].plan.assignment[0], 0);
+        assert_eq!(outcomes[0].plan.assignment[1], EXCLUDED);
     }
 }

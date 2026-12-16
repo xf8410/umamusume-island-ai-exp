@@ -1,6 +1,6 @@
 # 硬守门基线：标签 策略 权重档 种子 局数 下界均值
 # 改动机制/策略后如低于下界，必须重录并在 docs/golden_baselines.md 说明原因。
-score_default        score   default      42 1000 44850
-score_recommended    score   recommended  42 1000 47650
-rollout_default      rollout default      42  200 50450
-rollout_recommended  rollout recommended  42  200 52100
+score_default        score   default      42 1000 44173
+score_recommended    score   recommended  42 1000 46806
+rollout_default      rollout default      42  200 49511
+rollout_recommended  rollout recommended  42  200 50300

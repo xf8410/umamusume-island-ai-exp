@@ -129,3 +129,12 @@ slot 种子重掷。
 - 权衡：Race 单局耗时约为原来的 8 倍（默认 8 次独立 rollout），换来风险裁决真正生效与
   右尾提升；更优的确定性 1-ply 策略见 `--policy rollout`（以 `score` 为基策略，100 局
   配对 100/100 胜、均值 +4,668.9），若追求吞吐/高分优先用 `rollout` 或 `score`。
+
+## 2026-12-17 更新
+
+- 时间一致 CRN 改造后，模拟随机流全部按 `(seed, turn, salt)` 无状态派生：
+  `turn_rng` 替代训练/合宿失败与比赛结算对 `game.rng` 的消费，跨回合场景可嵌套重放；
+  `panel` / `event` / `hint` / `tucker` 原本已是 `seed+turn` 派生，现全链路无状态。
+- Race 重做后默认 `init_rollouts=64, max_rollouts=256`（逐轮翻倍 + 配对显著性淘汰），
+  2 核环境约数秒/局；可用 `--race-init` / `--race-max` 调整预算（上限可开到 8192）。
+  旧文档中「16 rollout × 8 候选 / 36ms 一局」已过时。

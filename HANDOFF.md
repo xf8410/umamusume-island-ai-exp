@@ -5,12 +5,17 @@
 - 仓库：`xf8410/umamusume-island-ai`（实验仓 `umamusume-island-ai-exp` 同步）
 - 最近提交：`e46d703 feat: 建设方案可配置 + GA 调参 + 分数硬守门` 之后的海之家/卡组修正见最新提交
 - CI：fmt / clippy / doc / release test / `island-tools gate` 全绿
-- 当前最好稳定成绩（seed 42，默认配置）：score 推荐 **47,801.1**（1000 局）；
-  rollout 推荐 **52,317.9**（200 局）；rollout 单局黄金快照 50,666
-- 已补上海之家 type104 岛训加成：友情设施数 2/3/4/5/6 → 全属性 25/65/70/75/80%；
-  这是本轮最大增幅（score +1,067、rollout +1,927）。
-- Race 已启用中位数护栏（相对纯均值首选的配对差分中位数软罚，μ=6，δ=0.15σ/150），
-  默认搜索从 64 提升到 128（16 rollout × 8 候选）。
+- 当前稳定成绩（seed 42，默认配置）：score 默认 **44,328.4** / 推荐 **46,970.7**（1000 局）；
+  rollout 默认 **49,760.1** / 推荐 **50,553.5**（200 局）；黄金快照 score 42,747 / rollout 49,786
+- 修复海之家加成双算：删除与 type104 数值表完全相同的旧 `multi_flash_bonus_bps`，
+  仅保留受海之家等级门控的 `sea_house_type104_bps`（2/3/4/5/6 → 25/65/70/75/80% 只计一次）。
+- 修复策略「偷看答案」：`ScorePolicy::island_value` 不再读取 `config.seed` 预知海之家
+  超额抽卡结果，改为穷举等概率子集求公开信息期望。
+- 修复 UCVaR 时间一致性：CRN 场景槽种子与回合解耦，模拟内随机流全部按
+  `(seed, turn, salt)` 无状态派生；UCVaR 改用带边界线性加权的忠实估计。
+- Race 改为无人岛适配 RACE+D-ARC：候选全集（不再截断 TuckerOuting）、首轮 64 逐轮
+  配对 z 检验淘汰（可 `--race-max` 调到 8192）、零漂移 LuckTracker + 安全门控 +
+  动态 λ(z_luck)、移除中位数护栏；基策略 ScorePolicy 增加券时机/阈值悬崖/Hint/塔克连携特征。
 
 ## 用户指定的凹分口径（已按此修正默认）
 
@@ -40,7 +45,8 @@
 
 - **没有封顶**：满五维属性分上限 43,151，当前单局约 35.5k，仍有约 7.5k 属性差距；
   US 下界 63,400，当前 rollout 均值约 50.4k。
-- 10 个即时估值权重（CEM 三轮 + GA）已收敛到约 46.7k；建设优先级在海之家 Lv2 下
+- 15 个即时估值权重（10 个旧权重 + 券时机/阈值悬崖/Hint/塔克连携 5 个机制特征，CEM 已扩到 15 维）；
+  建设优先级在海之家 Lv2 下
   重新扫描 1440 种组合，当前默认排名 7，候选相对默认仅 +9~50 且多数不显著。
 - 下一步提升主要来自：机制补全（岛训 headcount/type104、合宿细节、支援固有 104/111、
   初始 Hint、技能升级/进化）、手写长期逻辑（Hint 期望、训练等级升级、券浪费、羁绊临界）、
@@ -63,7 +69,8 @@ cargo run --release --offline -p island-tools --bin island-tools -- gate
 
 ## 待办（按优先级）
 
-1. 补岛训 `headcount_multiplier_bps` 与 `type104 friendFacilities`，再补支援固有 104/111、技能升级。
-2. 扩手写旋钮：`hint_value`、`level_up_value`、`ticket_waste_value`、`bond_proximity`，用 GA/CEM 搜。
+1. 用 GA/CEM 对新增 5 个机制特征权重（`ticket_waste_value` / `threshold_ticket_value` /
+   `eval_cliff_value` / `hint_level_value` / `tucker_combo_value`）做完整调参。
+2. 进一步优化 Race rollout 吞吐（当前默认 init=64、max=256 在 2 核约数秒/局）。
 3. 2-ply/beam/MCTS 与多卡组/继承配置验证。
 4. 若实机确认 5 速度卡组更强，按具体卡面/训练员重测并更新默认编成。

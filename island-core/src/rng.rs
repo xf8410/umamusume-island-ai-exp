@@ -58,6 +58,15 @@ pub fn seed_at(master: u64, slot: u64) -> u64 {
     r.next_u64()
 }
 
+/// 按「主种子 + 回合 + 用途盐值」派生无状态回合随机流。
+///
+/// 同一 `(seed, turn, salt)` 在任何决策时点、任何 rollout 起点调用都得到完全相同的
+/// 随机结果，不依赖此前消耗了多少随机数；这保证跨回合的 CRN 场景世界嵌套一致
+/// （第 t 回合与第 t+1 回合的 UCVaR 评估基于同一组场景种子的连续路径）。
+pub fn turn_rng(seed: u64, turn: usize, salt: u64) -> Rng {
+    Rng::new(seed).derive(salt ^ (turn as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +114,25 @@ mod tests {
     fn seed_at_is_stable() {
         assert_eq!(seed_at(100, 3), seed_at(100, 3));
         assert_ne!(seed_at(100, 3), seed_at(100, 4));
+    }
+
+    #[test]
+    fn turn_rng_is_stateless_and_turn_keyed() {
+        let mut a = turn_rng(42, 17, 0xABCD);
+        let mut b = turn_rng(42, 17, 0xABCD);
+        // 中间消耗其他随机流不影响同一回合派生流。
+        let mut other = turn_rng(42, 16, 0xABCD);
+        let _ = other.next_u64();
+        for _ in 0..8 {
+            assert_eq!(a.next_u64(), b.next_u64());
+        }
+        assert_ne!(
+            turn_rng(42, 17, 0xABCD).next_u64(),
+            turn_rng(42, 18, 0xABCD).next_u64()
+        );
+        assert_ne!(
+            turn_rng(42, 17, 0xABCD).next_u64(),
+            turn_rng(42, 17, 0xABCE).next_u64()
+        );
     }
 }

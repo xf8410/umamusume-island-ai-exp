@@ -89,7 +89,7 @@ island-sim   ←  island-tools   （工具跑批 / 复盘）
 
 ### island-ai（在线 / 基线决策）
 - `lib.rs`：`PolicyKind` 注册表（`random` / `greedy` / `refined` / `race`）与 `RefinedPolicy`（Phase 1 用券时机感知）。
-- `race.rs`：1-ply Race + CRN 配对 + D-ARC 裁决（Phase 2）。`RaceConfig { rollouts, candidates, alpha, lambda }`；对候选动作做 rollout，按 `J_λ = (1−λ)·mean + λ·UCVaR_α` 选优。
+- `race.rs` + `darc.rs`：无人岛适配的 1-ply 自适应 RACE + CRN 配对 + D-ARC（Phase 2）。`RaceConfig { init_rollouts, max_rollouts, min_paired, darc, base_policy }`；候选全集入池、逐轮配对 z 检验淘汰、首轮冻结动态 λ(z_luck)/安全门控，按 `J_λ = (1−λ)·mean + λ·UCVaR_α` 终局裁决（无中位数护栏）。
 - 实现 `island-core::DecisionPolicy`；Phase 3 的 QVN / DistTree 以 `LeafEvaluator` 插拔（待实现）。
 
 ### island-cli（命令行入口，bin = island）

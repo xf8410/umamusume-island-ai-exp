@@ -98,8 +98,9 @@ pub fn island_train_gain_with_bonus(
 /// 计算顺序（对齐 UmaAiSharp `TrainingNumericKernel.Island`）：
 /// `basis（固定基础+设施静态+卡面平值）× growth × friendship × training`
 /// → `× heads（战位人数倍率）` → `× flash（海之家闪彩人数×5%，若有海之家）`
-/// → `× motivation` 得下层（封顶 100）；上层为设施岛训效果 + 海之家 +
-/// 多设施闪彩加成之和乘以下层（封顶 100），总收益 = 下层 + 上层。
+/// → `× motivation` 得下层（封顶 100）；上层为设施岛训效果 + 海之家 type2 +
+/// 海之家 type104（多设施同时闪彩，2..6 个友情设施）之和，乘以下层（封顶 100），
+/// 总收益 = 下层 + 上层。
 pub fn island_train_gain_with_mods(
     facilities: &[crate::types::Facility; 6],
     house_level: u8,
@@ -117,7 +118,6 @@ pub fn island_train_gain_with_mods(
         i32::from(ctx.house_cards),
         i32::from(ctx.outdoor_pj),
     );
-    let flash_count = ctx.outdoor_flash.iter().filter(|&&b| b).count();
     // 海之家 type103：每名「友情资格卡」= 得意设施且羁绊≥80，+5%（不是按闪彩设施数）。
     let house_factor = if house_level > 0 {
         (i64::from(BPS_ONE) + 500 * i64::from(ctx.outdoor_friend_cards)) as f64 / f64::from(BPS_ONE)
@@ -178,13 +178,13 @@ pub fn island_train_gain_with_mods(
     // percent(component) = 本设施 type2 cond0（仅作用于 HasTarget：自身属性/副属性/SP）
     //   + 海之家 type2 cond0（全属性）+ type104 cond0 target=友情设施数（全属性，
     //     2/3/4/5/6 个设施 → 25/65/70/75/80%）。
-    let multi_flash_bps = data::multi_flash_bonus_bps(flash_count);
+    // 注意：type104 就是「多设施同时闪彩加成」的唯一实现；此前旧的
+    // `multi_flash_bonus_bps(flash_count)` 与 type104 数值表完全相同且同源，
+    // 两者同时相加会让海之家加成双算，故只保留受海之家等级门控的 type104。
     let mut percents = [0u32; 6];
     for (i, pct) in percents.iter_mut().enumerate() {
         let type104 = data::sea_house_type104_bps(house_level, ctx.friend_facilities);
-        let mut v = house_effect_bps
-            .saturating_add(multi_flash_bps)
-            .saturating_add(type104);
+        let mut v = house_effect_bps.saturating_add(type104);
         for (idx, f) in facilities.iter().take(5).enumerate() {
             if f.level == 0 {
                 continue;
@@ -654,6 +654,28 @@ mod tests {
             assert!(v <= 200, "单层封顶 100，双层不应超 200，实际 {v}");
         }
         assert!(gain.skill_pt <= 200);
+    }
+
+    #[test]
+    fn sea_house_type104_is_counted_once() {
+        let facilities = [Facility::new(); 6];
+        let ctx = IslandTrainContext {
+            outdoor_flash: [true, true, false, false, false],
+            friend_facilities: 2,
+            ..Default::default()
+        };
+        // 无海之家：不触发 type104（旧的 multi_flash 也不应生效）。
+        let base = island_train_gain(&facilities, 0, 0, &ctx).unwrap();
+        // 海之家 Lv1 + 2 个友情设施：只加一次 +25%，不是 +50%。
+        let house = island_train_gain(&facilities, 1, 0, &ctx).unwrap();
+        for i in 0..5 {
+            let expected = base.values[i] + base.values[i] * 2500 / 10000;
+            assert_eq!(
+                house.values[i], expected,
+                "第 {i} 维应只计一次 type104(+25%)，base={} house={}",
+                base.values[i], house.values[i]
+            );
+        }
     }
 
     fn default_deck() -> [crate::types::SupportCard; NUM_CARDS] {

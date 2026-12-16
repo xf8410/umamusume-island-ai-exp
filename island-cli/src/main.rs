@@ -103,6 +103,40 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.sea_house_max_level = v;
     }
 
+    let race_init = args
+        .iter()
+        .position(|a| a == "--race-init")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.parse::<usize>())
+        .transpose()
+        .map_err(|_| "--race-init 需要非负整数".to_string())?;
+    let race_max = args
+        .iter()
+        .position(|a| a == "--race-max")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.parse::<usize>())
+        .transpose()
+        .map_err(|_| "--race-max 需要非负整数".to_string())?;
+    let race_alpha = args
+        .iter()
+        .position(|a| a == "--race-alpha")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.parse::<f64>())
+        .transpose()
+        .map_err(|_| "--race-alpha 需要 (0,1] 小数".to_string())?;
+    let race_lambda_max = args
+        .iter()
+        .position(|a| a == "--race-lambda-max")
+        .and_then(|i| args.get(i + 1))
+        .map(|s| s.parse::<f64>())
+        .transpose()
+        .map_err(|_| "--race-lambda-max 需要 0..1 小数".to_string())?;
+    let race_tuned = policy == PolicyKind::Race
+        && (race_init.is_some()
+            || race_max.is_some()
+            || race_alpha.is_some()
+            || race_lambda_max.is_some());
+
     let tuned: Option<Box<dyn DecisionPolicy>> = match (weights, policy) {
         (Some(w), PolicyKind::Score) => Some(Box::new(ScorePolicy::new(w))),
         (Some(w), PolicyKind::Rollout) => {
@@ -111,8 +145,27 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         (Some(_), _) => return Err("--weights 仅支持 score / rollout".into()),
         (None, _) => None,
     };
+    let race_boxed: Option<Box<dyn DecisionPolicy>> = if race_tuned {
+        let mut rc = island_ai::race::RaceConfig::default();
+        if let Some(v) = race_init {
+            rc.init_rollouts = v;
+        }
+        if let Some(v) = race_max {
+            rc.max_rollouts = v;
+        }
+        if let Some(v) = race_alpha {
+            rc.darc.alpha = v;
+        }
+        if let Some(v) = race_lambda_max {
+            rc.darc.lambda_max = v;
+        }
+        Some(Box::new(island_ai::race::RacePolicy::new(rc)))
+    } else {
+        None
+    };
     let built = policy.build();
-    let policy_ref: &dyn DecisionPolicy = tuned.as_deref().unwrap_or(built);
+    let policy_ref: &dyn DecisionPolicy =
+        race_boxed.as_deref().or(tuned.as_deref()).unwrap_or(built);
 
     match cmd {
         "run" => {
@@ -190,7 +243,7 @@ fn real_main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "--help" | "help" => {
             println!(
-                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...] [--priority p0,p1,p2,p3,p4,p5] [--route instinct|proficiency] [--sea-house-max 0..=3]"
+                "用法: island [run|batch|trace] [--policy random|greedy|refined|race|score|rollout] [--seed N] [--games N] [--trace-file PATH] [--deck id,id,id,id,id,id] [--trainee ID] [--weights key=value,...] [--race-init N] [--race-max N] [--race-alpha A] [--race-lambda-max L] [--priority p0,p1,p2,p3,p4,p5] [--route instinct|proficiency] [--sea-house-max 0..=3]"
             );
         }
         other => {

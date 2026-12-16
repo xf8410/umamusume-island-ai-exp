@@ -2,6 +2,7 @@
 //! Phase 0：random / greedy；Phase 1：refined（用券时机感知）；
 //! Phase 2：race（1-ply Race + CRN + D-ARC，见 [`race`]）与 rollout（1-ply 确定性 Rollout，见 [`rollout`]）。
 
+pub mod darc;
 pub mod race;
 pub mod rollout;
 

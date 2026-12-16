@@ -71,6 +71,16 @@ pub struct ScoreWeights {
     pub optional_race_value: f64,
     /// 岛训附加固定估值（默认 0.0）。
     pub island_bonus: f64,
+    /// 券面临被覆盖/URA 清零时，本回合用掉一张券的时机价值（默认 300）。
+    pub ticket_waste_value: f64,
+    /// 跨前半阈值发券/覆券的价值；持券跨线时为负（默认 60）。
+    pub threshold_ticket_value: f64,
+    /// 跨满额阈值（评价会大好评悬崖）的价值（默认 100）。
+    pub eval_cliff_value: f64,
+    /// 面板 Hint 标记命中时的期望 Hint 价值（默认 56）。
+    pub hint_level_value: f64,
+    /// 塔克次日临时得意率 +100% 的连携价值（默认 20）。
+    pub tucker_combo_value: f64,
 }
 
 impl Default for ScoreWeights {
@@ -86,6 +96,11 @@ impl Default for ScoreWeights {
             tucker_value: 220.0,
             optional_race_value: 140.0,
             island_bonus: 0.0,
+            ticket_waste_value: 300.0,
+            threshold_ticket_value: 60.0,
+            eval_cliff_value: 100.0,
+            hint_level_value: 56.0,
+            tucker_combo_value: 20.0,
         }
     }
 }
@@ -93,6 +108,9 @@ impl Default for ScoreWeights {
 impl ScoreWeights {
     /// GA 调参定稿的推荐权重：在 4 个独立种子上相对 CEM 的 W2 再 +75~92 分
     /// （score，配对 z≈4），rollout 持平或略升；相对默认权重约 +2.7k（score）。
+    ///
+    /// 后 5 项为无人岛剧本机制特征（券时机 / 阈值悬崖 / Hint / 塔克次日连携）的
+    /// 初始权重，沿用默认档；它们把原先静态常数的 ScorePolicy 扩展为规则感知估值。
     pub const RECOMMENDED: ScoreWeights = ScoreWeights {
         skill_pt_value: 2.2662,
         bond_value: 62.6677,
@@ -104,6 +122,11 @@ impl ScoreWeights {
         tucker_value: 305.8348,
         optional_race_value: 74.1536,
         island_bonus: -166.1870,
+        ticket_waste_value: 300.0,
+        threshold_ticket_value: 60.0,
+        eval_cliff_value: 100.0,
+        hint_level_value: 56.0,
+        tucker_combo_value: 20.0,
     };
 
     /// 解析 `key=value,...` 形式的权重覆盖；未列出的项保持默认值。
@@ -135,6 +158,11 @@ impl ScoreWeights {
                 "tucker_value" => w.tucker_value = v,
                 "optional_race_value" => w.optional_race_value = v,
                 "island_bonus" => w.island_bonus = v,
+                "ticket_waste_value" => w.ticket_waste_value = v,
+                "threshold_ticket_value" => w.threshold_ticket_value = v,
+                "eval_cliff_value" => w.eval_cliff_value = v,
+                "hint_level_value" => w.hint_level_value = v,
+                "tucker_combo_value" => w.tucker_combo_value = v,
                 _ => return Err(format!("未知权重项: {key}")),
             }
         }
@@ -144,7 +172,7 @@ impl ScoreWeights {
     /// 以 `key=value,...` 形式输出当前权重（便于 CLI 复现）。
     pub fn to_kv(self) -> String {
         format!(
-            "skill_pt_value={:.4},bond_value={:.4},failure_penalty={:.4},devpt_value={:.4},island_bond_value={:.4},rest_vital_value={:.4},rest_target_vital={:.4},tucker_value={:.4},optional_race_value={:.4},island_bonus={:.4}",
+            "skill_pt_value={:.4},bond_value={:.4},failure_penalty={:.4},devpt_value={:.4},island_bond_value={:.4},rest_vital_value={:.4},rest_target_vital={:.4},tucker_value={:.4},optional_race_value={:.4},island_bonus={:.4},ticket_waste_value={:.4},threshold_ticket_value={:.4},eval_cliff_value={:.4},hint_level_value={:.4},tucker_combo_value={:.4}",
             self.skill_pt_value,
             self.bond_value,
             self.failure_penalty,
@@ -155,6 +183,11 @@ impl ScoreWeights {
             self.tucker_value,
             self.optional_race_value,
             self.island_bonus,
+            self.ticket_waste_value,
+            self.threshold_ticket_value,
+            self.eval_cliff_value,
+            self.hint_level_value,
+            self.tucker_combo_value,
         )
     }
 }
@@ -164,7 +197,7 @@ impl ScoreWeights {
 ///
 /// 适用于任意编成与阶段：普通训练、岛训、合宿均使用真实发牌面板与
 /// 卡面词条；塔克外出、可选赛与休息按收益近似估值。
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ScorePolicy {
     /// 可调估值权重；默认值即原固定常数。
     pub weights: ScoreWeights,
@@ -199,6 +232,49 @@ impl ScorePolicy {
             * self.weights.bond_value
     }
 
+    /// 发展 Pt 跨越本期阈值（发券线 / 评价会大好评线）的悬崖增量估值。
+    fn devpt_cliff_bonus(&self, game: &IslandGame, extra_pt: i32) -> IslandResult<f64> {
+        if extra_pt <= 0 || game.turn > 59 {
+            return Ok(0.0);
+        }
+        let phase = game.current_plan.min(crate::NUM_PLANS - 1);
+        let tier = game.tucker_tier();
+        let (first, full) = crate::data::thresholds(phase, tier)?;
+        let dev = game.dev_pt[phase].max(0);
+        let after = dev.saturating_add(extra_pt);
+        let (first, full) = (first as i32, full as i32);
+        let mut bonus = 0.0;
+        if dev < first && after >= first {
+            // 未持券时跨前半线净赚 1 张券；持券时新券覆盖旧券，损失 1 张券的价值。
+            bonus += if game.tickets == 0 {
+                self.weights.threshold_ticket_value
+            } else {
+                -self.weights.threshold_ticket_value
+            };
+        }
+        if dev < full && after >= full {
+            bonus += self.weights.eval_cliff_value;
+        }
+        Ok(bonus)
+    }
+
+    /// 面板 Hint 标记命中时的期望 Hint 收益（普通/合宿只随机结算 1 张）。
+    fn hint_bonus(&self, game: &IslandGame, mask: u8, success_prob: f64) -> f64 {
+        if (game.panel.hint_mask & mask) != 0 {
+            self.weights.hint_level_value * success_prob
+        } else {
+            0.0
+        }
+    }
+
+    /// 塔克次日连携价值：本动作制造的下一回合临时得意率增量。
+    fn tucker_combo_bonus(&self, game: &IslandGame, bonus: i32) -> f64 {
+        if !game.config.has_tucker() || bonus <= 0 {
+            return 0.0;
+        }
+        self.weights.tucker_combo_value * f64::from(bonus) / 100.0
+    }
+
     fn train_value(
         &self,
         game: &IslandGame,
@@ -228,9 +304,20 @@ impl ScorePolicy {
             game.buff.devpt_bps,
             mods.friendship_eligible,
         );
+        let combo = if mods.tucker_present {
+            self.tucker_combo_bonus(
+                game,
+                crate::data::tucker_affinity_bonus(crate::types::TuckerAffinitySource::SameSlot),
+            )
+        } else {
+            0.0
+        };
         Ok(base * (1.0 - self.weights.failure_penalty * p)
             + self.bond_bonus(game, mask) * (1.0 - p)
-            + f64::from(pt) * self.weights.devpt_value)
+            + f64::from(pt) * self.weights.devpt_value
+            + self.devpt_cliff_bonus(game, pt)?
+            + self.hint_bonus(game, mask, 1.0 - p)
+            + combo)
     }
 
     fn camp_value(
@@ -261,9 +348,20 @@ impl ScorePolicy {
             game.buff.devpt_bps,
             mods.friendship_eligible,
         );
+        let combo = if mods.tucker_present {
+            self.tucker_combo_bonus(
+                game,
+                crate::data::tucker_affinity_bonus(crate::types::TuckerAffinitySource::SameSlot),
+            )
+        } else {
+            0.0
+        };
         Ok(base * (1.0 - self.weights.failure_penalty * p)
             + self.bond_bonus(game, mask) * (1.0 - p)
-            + f64::from(pt) * self.weights.devpt_value)
+            + f64::from(pt) * self.weights.devpt_value
+            + self.devpt_cliff_bonus(game, pt)?
+            + self.hint_bonus(game, mask, 1.0 - p)
+            + combo)
     }
 
     fn island_value(
@@ -275,8 +373,9 @@ impl ScorePolicy {
         let house_bps = crate::data::sea_house_effect(house_level)
             .map(|e| e.island_all_bps)
             .unwrap_or(0);
-        let mut rng = crate::game::stationing::house_rng(game.config.seed, game.turn);
-        let (gain, plan) = crate::game::stationing::island_train_gain_from_panel(
+        // 公开信息口径的期望收益：穷举海之家超额抽卡的所有等概率结果，
+        // 不读取 `game.config.seed` / RNG 预知隐藏抽卡结果（修复偷看答案）。
+        let outcomes = crate::game::stationing::island_train_outcomes_from_panel(
             &game.cards,
             &game.facilities,
             panel,
@@ -284,28 +383,55 @@ impl ScorePolicy {
             &game.trainee_growth,
             game.motivation,
             game.pj_members,
-            &mut rng,
         )?;
-        let people = plan
-            .ctx
-            .outdoor_cards_per_station
-            .iter()
-            .copied()
-            .sum::<u8>() as i32
-            + i32::from(plan.ctx.house_cards)
-            + i32::from(plan.ctx.outdoor_pj)
-            + i32::from(plan.ctx.house_pj);
-        let pt = crate::data::devpt_island_train(
-            people,
-            game.buff.devpt_bps,
-            plan.ctx.outdoor_friendship,
-        );
         let bond: f64 = game.cards.iter().filter(|c| c.friendship < 80).count() as f64
             * self.weights.island_bond_value;
-        Ok(self.gain_value(game, &gain)
-            + bond
-            + f64::from(pt) * self.weights.devpt_value
-            + self.weights.island_bonus)
+        let mut expected = 0.0;
+        for outcome in &outcomes {
+            let plan = &outcome.plan;
+            let people = plan
+                .ctx
+                .outdoor_cards_per_station
+                .iter()
+                .copied()
+                .sum::<u8>() as i32
+                + i32::from(plan.ctx.house_cards)
+                + i32::from(plan.ctx.outdoor_pj)
+                + i32::from(plan.ctx.house_pj);
+            let pt = crate::data::devpt_island_train(
+                people,
+                game.buff.devpt_bps,
+                plan.ctx.outdoor_friendship,
+            );
+            let participating_mask: u8 = plan
+                .assignment
+                .iter()
+                .enumerate()
+                .filter(|(_, &st)| st != crate::game::stationing::EXCLUDED)
+                .fold(0u8, |acc, (ci, _)| acc | (1u8 << ci));
+            let mut v = self.gain_value(game, &outcome.gain)
+                + bond
+                + f64::from(pt) * self.weights.devpt_value
+                + self.devpt_cliff_bonus(game, pt)?
+                + self.hint_bonus(game, participating_mask, 1.0)
+                + self.weights.island_bonus;
+            if crate::game::stationing::tucker_present_in_stationing(&game.cards, plan) {
+                v += self.tucker_combo_bonus(
+                    game,
+                    crate::data::tucker_affinity_bonus(
+                        crate::types::TuckerAffinitySource::IslandTrainPresent,
+                    ),
+                );
+            }
+            expected += outcome.probability * v;
+        }
+        // 券时机：清零倒计时（65–72 回合）或临近阈值覆券风险时，本回合用券的价值。
+        if crate::game::ticket::in_clear_countdown(game)
+            || crate::game::ticket::at_risk_of_waste(game, 80)?
+        {
+            expected += self.weights.ticket_waste_value;
+        }
+        Ok(expected)
     }
 
     fn rest_value(&self, game: &IslandGame) -> f64 {
@@ -341,7 +467,15 @@ impl DecisionPolicy for ScorePolicy {
                 Action::CampTrain(stat) => self.camp_value(game, stat, &panel)?,
                 Action::IslandTrain => self.island_value(game, &panel)?,
                 Action::Rest => self.rest_value(game),
-                Action::TuckerOuting(_) => self.weights.tucker_value,
+                Action::TuckerOuting(n) => {
+                    self.weights.tucker_value
+                        + self.tucker_combo_bonus(
+                            game,
+                            crate::data::tucker_affinity_bonus(
+                                crate::types::TuckerAffinitySource::Outing(n),
+                            ),
+                        )
+                }
                 Action::OptionalRace => self.weights.optional_race_value,
                 Action::TargetRace => 0.0,
                 Action::EventUp | Action::EventDown => 0.0,
@@ -445,5 +579,42 @@ mod tests {
         assert!(ScoreWeights::parse("unknown=1").is_err());
         assert!(ScoreWeights::parse("skill_pt_value=NaN").is_err());
         assert!(ScoreWeights::parse("skill_pt_value").is_err());
+    }
+
+    #[test]
+    fn score_island_value_does_not_peek_at_seed() {
+        // 同一公开局面（面板、设施、属性、状态完全一致），只改内部种子：
+        // 估值与决策必须一致，不能通过 seed 预知海之家超额抽卡的隐藏结果。
+        let panel = crate::game::panel::TrainingPanel {
+            cards: [0; 5],
+            pj: [0; 5],
+            appeared: 0b0011_1111,
+            hint_mask: 0b0001_1111,
+        };
+        let mk = |seed: u64| {
+            let mut g = IslandGame::new(IslandConfig {
+                seed,
+                ..Default::default()
+            })
+            .unwrap();
+            g.turn = 10;
+            g.stage = crate::types::Stage::Train;
+            g.phase = crate::game::phase_for_turn(10);
+            g.tickets = 1;
+            g.facilities[crate::types::FacilityKind::SeaHouse.index()] = crate::types::Facility {
+                level: 1,
+                route: None,
+            };
+            g.panel = panel;
+            g.panel_turn = g.turn;
+            g
+        };
+        let g1 = mk(1);
+        let g2 = mk(2);
+        let p = ScorePolicy::default();
+        let v1 = p.island_value(&g1, &panel).unwrap();
+        let v2 = p.island_value(&g2, &panel).unwrap();
+        assert_eq!(v1, v2, "同公开局面的岛训估值不得依赖 config.seed");
+        assert_eq!(p.decide(&g1).unwrap(), p.decide(&g2).unwrap());
     }
 }
